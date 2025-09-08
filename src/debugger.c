@@ -1,12 +1,10 @@
-#include <capstone/capstone.h>
-
 #include "utils.h"
 #include "bp.h"
 #include "proc_maps.h"
 
 int print_all_regs(pid_t pid)
 {
-    struct user_regs_struct regs;
+    struct user_regs_struct regs = {};
     if (get_regs(pid, &regs) == STATUS_FAILURE)
     {
         return STATUS_FAILURE;
@@ -73,6 +71,11 @@ pid_t debug_new_process(char* debugee_cmdline[]){
 	return pid;
 }
 
+void print_help (void)
+{
+    printf("commands menu:\n\tr for run\n\tc for continue\n\tnexti for next instruction\n\tsi for single step\n\tb for breakpoint\n\tinfo proc mappings\n\ti r for info registers\n\tdisas for disassembly\n\tq and quit\n");
+}
+
 int continue_and_handle_bp(pid_t pid)
 {
     if (ptrace(PTRACE_CONT, pid, NULL, NULL) == -1)
@@ -111,6 +114,7 @@ int disassembly_capstone(pid_t pid){
     }
 
     char * filename = get_current_filename(pid);
+    printf("\nthe file name is %s\n\n", filename);
     if (filename == NULL)
     {
         return STATUS_FAILURE;
@@ -120,10 +124,12 @@ int disassembly_capstone(pid_t pid){
     {
         goto cleanup;
     }
+
     if (get_text_section_string_ptr(filename) == STATUS_FAILURE)
     {
         goto cleanup;
     }
+
 	size_t num_instructions_read = cs_disasm(handle, g_text_section_data.text_section_instructions_string,
 											g_text_section_data.size_text_section, base_addr + g_text_section_data.addr, 0, &disas_instruction);
 	if (num_instructions_read > 0)
@@ -133,14 +139,21 @@ int disassembly_capstone(pid_t pid){
         {
             goto cleanup;
         }
-
+        struct symbol_data * symbol = get_symbol_addr_and_size(NULL, pid, regs.rip);
+        if (symbol == NULL)
+        {
+            return STATUS_FAILURE;
+        }
+        printf("0x%"PRIx64"\n", symbol->addr + symbol->size_section_symbol);
 		for (size_t j = 0; j < num_instructions_read; j++) 
 		{
-            if (disas_instruction[j].address >= regs.rip)
+            if (disas_instruction[j].address >= regs.rip && disas_instruction[j].address < (symbol->addr + symbol->size_section_symbol))
             {
 			    printf("0x%"PRIx64":\t%s\t\t%s\n", disas_instruction[j].address, disas_instruction[j].mnemonic, disas_instruction[j].op_str);
             }
 		}
+        free(symbol->name);
+        free(symbol);
 		cs_free(disas_instruction, num_instructions_read);
 	}
 	else
@@ -166,6 +179,7 @@ cleanup:
 int handle_user(pid_t pid)
 {
 	char user_input[100];
+    printf("write 'help' for see more information\n");
 	while(1)
 	{   
         printf("(DBR): ");
@@ -174,15 +188,73 @@ int handle_user(pid_t pid)
 			perror("fgets failed");
 			return STATUS_FAILURE;
 		}
-
         user_input[strcspn(user_input, "\n")] = '\0';
-		if (strcmp(user_input, "c") == 0)
+		if (strcmp(user_input, "c") == 0 || strcmp(user_input, "r") == 0)
 		{
             if (continue_and_handle_bp(pid) == STATUS_FAILURE)
             {
                 return STATUS_FAILURE;
             }
 		}
+        else if (strcmp(user_input, "nexti") == 0)
+        {
+            if (next_instruction(pid) == STATUS_FAILURE)
+            {
+                return STATUS_FAILURE;
+            }
+        }
+        else if (strncmp(user_input, "enable ", strlen("enable ")) == 0)
+        {
+            errno = 0;
+            size_t bp_id_input = (size_t) strtol(&user_input[strlen("enable ")], NULL, 10);
+            if (errno != 0)
+            {
+                return STATUS_FAILURE;
+            }
+            if (set_enable_bp(bp_id_input, pid) == STATUS_FAILURE)
+            {
+                return STATUS_FAILURE;
+            }
+        }
+        else if (strncmp(user_input, "disable ", strlen("disable ")) == 0)
+        {
+            errno = 0;
+            size_t bp_id_input = (size_t) strtol(&user_input[strlen("disable ")], NULL, 10);
+            if (errno != 0)
+            {
+                return STATUS_FAILURE;
+            }
+            if(set_disable_bp(bp_id_input, pid) == STATUS_FAILURE)
+            {
+                return STATUS_FAILURE;
+            }
+
+        }
+        else if (strcmp(user_input, "i b") == 0)
+        {
+            print_i_b();
+        }
+        else if (strcmp(user_input, "help") == 0)
+        {
+            print_help();
+        }
+        else if (strcmp(user_input, "del") == 0)
+        {
+            del_all_bp();
+        }
+        else if(strncmp(user_input, "del ", strlen("del ")) == 0)
+        {
+            errno = 0;
+            int bp_id_input = (int) strtol(&user_input[strlen("del ")], NULL, 10);
+            if (errno != 0)
+            {
+                return STATUS_FAILURE;
+            }
+            if (del_bp(bp_id_input, pid) == STATUS_FAILURE)
+            {
+                return STATUS_FAILURE;
+            }
+        }
 		else if (strcmp(user_input, "info proc mappings") == 0)
 		{
             if (print_info_proc_mappings(pid) == STATUS_FAILURE)

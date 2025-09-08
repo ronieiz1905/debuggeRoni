@@ -1,0 +1,13 @@
+{
+    "files.associations": {
+        "utils.h": "c",
+        "errno.h": "c",
+        "cstdlib": "c",
+        "signal.h": "c",
+        "capstone.h": "c",
+        "fcntl.h": "c",
+        "inttypes.h": "c",
+        "random": "c",
+        "proc_maps.h": "c"
+    }
+}

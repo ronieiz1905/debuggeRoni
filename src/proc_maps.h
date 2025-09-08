@@ -10,9 +10,15 @@ int set_in_g_list_all_executable_files(pid_t pid);
 int get_text_section_string_ptr(const char * filename);
 int print_info_proc_mappings(pid_t pid);
 uint64_t get_base_address(pid_t pid, const char * filename);
-uint64_t get_symbol_addr(char *symbol, pid_t pid);
+struct symbol_data * get_symbol_addr_and_size(char *symbol, pid_t pid, uint64_t addr);
 char * get_current_filename(pid_t pid);
 
+struct symbol_data
+{
+    uint64_t addr;
+    char * name;
+    Elf64_Xword size_section_symbol;
+};
 
 typedef struct _text_section_data
 {

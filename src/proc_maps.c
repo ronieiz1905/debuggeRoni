@@ -82,7 +82,7 @@ int set_in_g_list_all_executable_files(pid_t pid)
                     perror("malloc failed");
                     goto end_function;
                 }
-				g_list_all_executable_files[0] = (char * )malloc(strlen(file_name+1));
+				g_list_all_executable_files[0] = (char * )malloc(strlen(file_name) + 1);
                 if (g_list_all_executable_files[0] == NULL)
                 {
                     perror("malloc failed");
@@ -267,15 +267,21 @@ uint64_t get_base_address(pid_t pid, const char * filename) {
 	return addr_return;
 }
 
-uint64_t get_symbol_addr(char *symbol, pid_t pid)
+//the caller must free the returned value. return null on error
+struct symbol_data * get_symbol_addr_and_size(char * symbol, pid_t pid, uint64_t addr)
 {
     if (set_in_g_list_all_executable_files(pid) == STATUS_FAILURE)
     {
-        return STATUS_FAILURE;
+        return NULL;
     }
     char * section_header_string_table;
     Elf64_Shdr * section_headers;
-    uint64_t sym_addr = -1;
+    struct symbol_data * symbol_data = (struct symbol_data *)malloc(sizeof(struct symbol_data));
+    
+    if (symbol_data == NULL)
+    {
+        return NULL;
+    }
 
     int fd = 0;
 	for (int i = 0; i < g_counter_executable_files; i++)
@@ -285,7 +291,7 @@ uint64_t get_symbol_addr(char *symbol, pid_t pid)
 		if (fd < 0)
 		{
 			perror("open ELF");
-			return STATUS_FAILURE;
+			return NULL;
 		}
 
 		Elf64_Ehdr file_elf_header;
@@ -342,7 +348,7 @@ uint64_t get_symbol_addr(char *symbol, pid_t pid)
 		// Search for symbol tables (.symtab and .dynsym)
 
 		for (int t = 0; t < file_elf_header.e_shnum; t++) {
-			if (section_headers[t].sh_type == SHT_SYMTAB || section_headers[t].sh_type == SHT_DYNSYM) {
+			if (section_headers[t].sh_type == SHT_SYMTAB || section_headers[t].sh_type == SHT_DYNSYM ) {
 				Elf64_Shdr strtab_hdr = section_headers[section_headers[t].sh_link]; // linked string table
 
 				char * strtab = malloc(strtab_hdr.sh_size);
@@ -394,27 +400,57 @@ uint64_t get_symbol_addr(char *symbol, pid_t pid)
                     free(syms);
                     goto failure;
                 }
-
 				for (int j = 0; j < number_of_symbols; j++) {
                     // printf("%s\n", strtab + syms[j].st_name);
-					if ((strcmp(strtab + syms[j].st_name, symbol) == 0) && syms[j].st_shndx != SHN_UNDEF) {
-						sym_addr = syms[j].st_value; // This is the virtual address offset (RVA)
-						if (file_elf_header.e_type == ET_DYN)
-                        {
-                            uint64_t base_addr = get_base_address(pid, filename);
-                            if (base_addr == 0)
+                    if (symbol != NULL)
+                    {
+                        if ((strcmp(strtab + syms[j].st_name, symbol) == 0) && syms[j].st_shndx != SHN_UNDEF) {
+                            symbol_data->addr = syms[j].st_value; // This is the virtual address offset (RVA)
+                            symbol_data->size_section_symbol = syms[j].st_size;
+                            if (file_elf_header.e_type == ET_DYN)
                             {
-                                return STATUS_FAILURE;
+                                uint64_t base_addr = get_base_address(pid, filename);
+                                if (base_addr == 0)
+                                {
+                                    return NULL;
+                                }
+                                symbol_data->addr = symbol_data->addr + base_addr;
                             }
-                            sym_addr += base_addr;
+                            free(strtab);
+                            free(syms);
+                            free(section_headers);
+                            free(section_header_string_table);
+                            close(fd);
+                            return symbol_data;
                         }
-                        free(strtab);
-						free(syms);
-                        free(section_headers);
-	                	free(section_header_string_table);
-	    	            close(fd);
-                        return sym_addr;
-					}
+                    }
+                    else
+                    {
+                        uint64_t runtime_addr = (file_elf_header.e_type == ET_DYN) ? get_base_address(pid, filename) + syms[j].st_value : syms[j].st_value;
+
+                        printf("the name of the section is %s and its addr is %"PRIX64" untill %"PRIx64"\n", strtab + syms[j].st_name, runtime_addr, runtime_addr + syms[j].st_size);
+                        if (addr >= runtime_addr && addr < (runtime_addr + syms[j].st_size))
+                        {
+                            symbol_data->addr = runtime_addr;
+                            symbol_data->size_section_symbol = syms[j].st_size;
+                            symbol_data->name = malloc(strlen(strtab + syms[j].st_name));
+                            if (symbol_data->name == NULL)
+                            {
+                                perror("malloc failed");
+                                free(section_headers);
+                                free(section_header_string_table);
+                                free(syms);
+                                goto failure;
+                            }
+                            strcpy(symbol_data->name, strtab + syms[j].st_name);
+                            free(strtab);
+                            free(syms);
+                            free(section_headers);
+                            free(section_header_string_table);
+                            close(fd);
+                            return symbol_data;
+                        }
+                    }
 				}
 				free(strtab);
 				free(syms);
@@ -428,8 +464,9 @@ failure:
     {
         free(g_list_all_executable_files[i]);
     }
+    free(symbol_data);
     g_counter_executable_files = 0;
     g_list_all_executable_files = NULL;
 	close(fd);
-	return sym_addr;
+	return NULL;
 }
